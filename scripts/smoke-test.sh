@@ -37,7 +37,11 @@ rejects_without_token() {
 }
 
 event_processed() {
-  $LOGS_CMD 2>&1 | grep -q "'opName': 'CREATE'"
+  # Read the whole output before matching: grep -q would close the pipe early
+  # and, with pipefail, the resulting SIGPIPE would count as a failure.
+  local logs
+  logs=$($LOGS_CMD 2>&1) || return 1
+  grep -q "'opName': 'CREATE'" <<<"$logs"
 }
 
 echo "==> Frontend is serving"

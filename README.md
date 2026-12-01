@@ -122,6 +122,7 @@ auth-api/ users-api/ todos-api/ log-message-processor/ frontend/
 - The frontend is a static landing page served by Nginx; the original Vue app is kept in `frontend/src` but is not built.
 - Prometheus does not scrape application metrics yet: `auth-api` and `todos-api` do not expose `/metrics`, and `users-api` runs Spring Boot 1.5, which does not expose `/actuator/prometheus`.
 - Redis runs as a single replica without persistence in Kubernetes. It is meant for demos, not production.
+- Prometheus, Grafana and Zipkin run only in the Docker Compose stack. In Kubernetes, the services log a warning when they cannot reach Zipkin.
 
 ## License
 
