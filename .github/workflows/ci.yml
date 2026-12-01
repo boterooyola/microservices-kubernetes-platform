@@ -5,144 +5,157 @@ on:
     branches: [ main, develop ]
   pull_request:
     branches: [ main, develop ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
+    name: Build ${{ matrix.service }}
     runs-on: ubuntu-latest
-    
     strategy:
+      fail-fast: false
       matrix:
         service:
           - auth-api
           - users-api
           - todos-api
-
+          - log-message-processor
+          - frontend
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-    - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v3
 
-    - name: Build ${{ matrix.service }} Docker image
-      uses: docker/build-push-action@v5
-      with:
-        context: ./${{ matrix.service }}
-        push: false
-        tags: ${{ matrix.service }}:latest
-        
-    - name: Verify ${{ matrix.service }} build
-      run: |
-        echo "✅ ${{ matrix.service }} Docker image built successfully"
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ matrix.service }}
+          push: false
+          tags: ${{ matrix.service }}:ci
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
-  lint-and-validate:
+  validate:
+    name: Lint and validate
     runs-on: ubuntu-latest
-    
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-    - name: Validate docker-compose.yml
-      run: |
-        docker-compose config > /dev/null && echo "✅ docker-compose.yml is valid"
+      - name: Validate docker-compose.yml
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
 
-    - name: Check for secrets in code
-      run: |
-        echo "Checking for hardcoded secrets..."
-        if grep -r "RedisSecure2025!" . --include="*.yml" --include="*.yaml" --include="*.json" --exclude-dir=.git; then
-          echo "❌ Found hardcoded secrets in configuration files"
+      - name: Validate Kubernetes manifests (kubeconform)
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+          ./kubeconform -strict -summary k8s-manifests/configmaps k8s-manifests/deployments k8s-manifests/services k8s-manifests/hpa k8s-manifests/secrets
+
+      - name: Lint shell scripts (shellcheck)
+        run: shellcheck k8s-manifests/deploy.sh scripts/smoke-test.sh
+
+      - name: Check that no secrets are committed
+        run: |
+          if git ls-files | grep -E '(^|/)\.env$'; then
+            echo "::error::A .env file is committed"
+            exit 1
+          fi
+          committed_secrets=$(git ls-files 'k8s-manifests/*.yaml' | grep -v '\.example\.yaml$' | xargs grep -l '^kind: Secret' || true)
+          if [ -n "$committed_secrets" ]; then
+            echo "::error::Kubernetes Secret manifests with real values are committed: $committed_secrets"
+            exit 1
+          fi
+          echo "No committed secrets found"
+
+  compose-e2e:
+    name: End-to-end test (Docker Compose)
+    runs-on: ubuntu-latest
+    needs: [ build, validate ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create .env with random secrets
+        run: |
+          cp .env.example .env
+          sed -i "s/^REDIS_PASSWORD=.*/REDIS_PASSWORD=$(openssl rand -hex 16)/" .env
+          sed -i "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" .env
+          sed -i "s/^GF_SECURITY_ADMIN_PASSWORD=.*/GF_SECURITY_ADMIN_PASSWORD=$(openssl rand -hex 16)/" .env
+
+      - name: Start the stack
+        run: docker compose up -d --build
+
+      - name: Run smoke tests
+        run: ./scripts/smoke-test.sh
+
+      - name: Prometheus is scraping Redis
+        run: |
+          for i in $(seq 1 24); do
+            if curl -sf 'http://localhost:9090/api/v1/query?query=up%7Bjob%3D%22redis%22%7D' | jq -e '.data.result[0].value[1] == "1"' >/dev/null; then
+              echo "Prometheus target 'redis' is up"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Prometheus target 'redis' is not up"
           exit 1
-        fi
-        echo "✅ No hardcoded secrets found in tracked files"
 
-  docker-compose-test:
+      - name: Grafana is healthy
+        run: curl -sf http://localhost:3000/api/health | jq -e '.database == "ok"'
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose ps && docker compose logs --tail=100
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v
+
+  k8s-e2e:
+    name: End-to-end test (Kubernetes with kind)
     runs-on: ubuntu-latest
-    needs: [build, lint-and-validate]
-    
+    needs: [ build, validate ]
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-    - name: Create .env file for testing
-      run: |
-        cat > .env << EOF
-        REDIS_PASSWORD=RedisSecure2025!
-        JWT_SECRET=PRFT
-        AUTH_API_PORT=8000
-        SERVER_PORT=8083
-        TODO_API_PORT=8082
-        REDIS_CHANNEL=log_channel
-        GRAFANA_ADMIN_USER=admin
-        GRAFANA_ADMIN_PASSWORD=admin
-        EOF
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: ci
 
-    - name: Test docker-compose configuration
-      run: |
-        docker-compose config > /dev/null && echo "✅ Configuration validated"
+      - name: Build images and load them into kind
+        run: |
+          docker build -t auth-api:latest ./auth-api
+          docker build -t users-api:latest ./users-api
+          docker build -t todos-api:latest ./todos-api
+          docker build -t log-processor:latest ./log-message-processor
+          docker build -t frontend:latest ./frontend
+          kind load docker-image --name ci auth-api:latest users-api:latest todos-api:latest log-processor:latest frontend:latest
 
-    - name: Build all services
-      run: |
-        docker-compose build --no-cache
+      - name: Deploy with deploy.sh
+        run: |
+          export JWT_SECRET="$(openssl rand -hex 32)"
+          export REDIS_PASSWORD="$(openssl rand -hex 16)"
+          ./k8s-manifests/deploy.sh
 
-    - name: Start services
-      run: |
-        docker-compose up -d
-        sleep 15
+      - name: HPAs are created for every service
+        run: |
+          for hpa in auth-api-hpa users-api-hpa todos-api-hpa log-processor-hpa frontend-hpa; do
+            kubectl get hpa "$hpa"
+          done
 
-    - name: Verify services are running
-      run: |
-        echo "Checking service health..."
-        docker-compose ps
-        
-        # Check that all services are running
-        RUNNING=$(docker-compose ps | grep -c "Up")
-        EXPECTED=9  # 9 services in docker-compose
-        
-        if [ $RUNNING -eq $EXPECTED ]; then
-          echo "✅ All services running successfully"
-        else
-          echo "❌ Expected $EXPECTED services, found $RUNNING"
-          docker-compose logs
-          exit 1
-        fi
+      - name: Run smoke tests through port-forward
+        run: |
+          kubectl port-forward svc/auth-api 8000:8000 >/dev/null 2>&1 &
+          kubectl port-forward svc/todos-api 8082:8082 >/dev/null 2>&1 &
+          kubectl port-forward svc/frontend 8090:8080 >/dev/null 2>&1 &
+          sleep 5
+          LOGS_CMD="kubectl logs -l app=log-processor --tail=-1 --prefix" ./scripts/smoke-test.sh
 
-    - name: Test Frontend availability
-      run: |
-        curl -s -f http://localhost:8080/ > /dev/null && echo "✅ Frontend is accessible" || echo "⚠️  Frontend not yet ready"
-
-    - name: Test Auth API
-      run: |
-        curl -s -f http://localhost:8000/health || echo "⚠️  Auth API health check not available"
-
-    - name: Test Users API
-      run: |
-        curl -s -f http://localhost:8083/actuator/health > /dev/null && echo "✅ Users API is healthy"
-
-    - name: Test Todos API
-      run: |
-        curl -s -f http://localhost:8082/health || echo "⚠️  Todos API health check not available"
-
-    - name: Verify Prometheus metrics
-      run: |
-        # Give Prometheus time to scrape targets
-        sleep 10
-        curl -s "http://localhost:9090/api/v1/targets" | grep -q "users-api" && echo "✅ Prometheus scraping metrics" || echo "⚠️  Prometheus targets not ready"
-
-    - name: Stop services
-      if: always()
-      run: docker-compose down -v
-
-  summary:
-    runs-on: ubuntu-latest
-    needs: [build, lint-and-validate, docker-compose-test]
-    if: always()
-    
-    steps:
-    - name: Job Status Summary
-      run: |
-        echo "## CI/CD Pipeline Summary"
-        echo "✅ Build: Successful"
-        echo "✅ Lint & Validate: Successful"
-        echo "✅ Docker Compose Test: Successful"
-        echo ""
-        echo "All microservices built and validated successfully!"
+      - name: Show cluster state on failure
+        if: failure()
+        run: |
+          kubectl get all
+          kubectl describe pods | tail -200
+          kubectl logs -l 'app in (auth-api,users-api,todos-api,log-processor,redis)' --tail=50 --prefix || true

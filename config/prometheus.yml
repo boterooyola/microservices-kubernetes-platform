@@ -23,12 +23,14 @@ scrape_configs:
   #   scrape_timeout: 5s
 
   # Users API (Java/Spring Boot) - Puerto 8083
-  - job_name: 'users-api'
-    static_configs:
-      - targets: ['users-api:8083']
-    metrics_path: '/actuator/prometheus'
-    scrape_interval: 10s
-    scrape_timeout: 5s
+  # NOTA: Spring Boot 1.5 no expone /actuator/prometheus y el filtro JWT protege
+  # todas las rutas. Para activar, migrar a Spring Boot 2 o agregar micrometer-spring-legacy.
+  # - job_name: 'users-api'
+  #   static_configs:
+  #     - targets: ['users-api:8083']
+  #   metrics_path: '/actuator/prometheus'
+  #   scrape_interval: 10s
+  #   scrape_timeout: 5s
 
   # TODOs API (Node.js) - Puerto 8082
   # NOTA: Para activar, necesita instalar prom-client e implementar /metrics

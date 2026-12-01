@@ -1,55 +1,52 @@
 #!/bin/bash
+# Deploys the whole platform to the current kubectl context.
+# Secrets are read from the .env file in the repository root (or from the
+# environment), so no credentials live in the manifests.
 
-set -e
+set -euo pipefail
 
-echo "Iniciando deployment Kubernetes..."
-echo ""
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 
-echo "1. Creando ConfigMaps..."
-kubectl apply -f k8s-manifests/configmaps/configmap.yaml
-echo "   ConfigMap creado correctamente"
-echo ""
+if [ -f "$ROOT_DIR/.env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$ROOT_DIR/.env"
+  set +a
+fi
 
-echo "2. Creando Secrets..."
-kubectl apply -f k8s-manifests/secrets/secret.yaml
-echo "   Secret creado correctamente"
-echo ""
+: "${JWT_SECRET:?JWT_SECRET is not set. Copy .env.example to .env and fill it in.}"
+: "${REDIS_PASSWORD:?REDIS_PASSWORD is not set. Copy .env.example to .env and fill it in.}"
 
-echo "3. Creando Services..."
-kubectl apply -f k8s-manifests/services/services.yaml
-echo "   Services creados correctamente"
-echo ""
+echo "1. Creating ConfigMap..."
+kubectl apply -f "$SCRIPT_DIR/configmaps/configmap.yaml"
 
-echo "4. Creando Deployments..."
-kubectl apply -f k8s-manifests/deployments/
-echo "   Deployments creados correctamente"
-echo ""
+echo "2. Creating Secret from environment..."
+kubectl create secret generic app-secrets \
+  --from-literal=jwt-secret="$JWT_SECRET" \
+  --from-literal=redis-password="$REDIS_PASSWORD" \
+  --dry-run=client -o yaml | kubectl apply -f -
 
-echo "5. Esperando a que los pods estén listos..."
-sleep 5
+echo "3. Creating Services..."
+kubectl apply -f "$SCRIPT_DIR/services/services.yaml"
 
-echo "6. Creando HPAs..."
-kubectl apply -f k8s-manifests/hpa/hpa.yaml
-echo "   HPAs creados correctamente"
-echo ""
+echo "4. Creating Deployments..."
+kubectl apply -f "$SCRIPT_DIR/deployments/"
 
-echo "7. Verificando estado de los pods..."
+echo "5. Waiting for rollouts..."
+for deployment in redis users-api auth-api todos-api log-processor frontend; do
+  kubectl rollout status "deployment/$deployment" --timeout=300s
+done
+
+echo "6. Creating HPAs..."
+kubectl apply -f "$SCRIPT_DIR/hpa/hpa.yaml"
+
+echo
 kubectl get pods -o wide
-echo ""
-
-echo "8. Listando HPAs..."
+echo
 kubectl get hpa
-echo ""
 
-echo "Deployment completado exitosamente!"
-echo ""
-echo "URLs de acceso:"
-echo "  Frontend: http://localhost:30080 (NodePort)"
-echo "  Auth API: http://auth-api:8000 (interno)"
-echo "  Users API: http://users-api:8083 (interno)"
-echo "  Todos API: http://todos-api:8082 (interno)"
-echo ""
-echo "Para ver los HPA en acción:"
-echo "  kubectl get hpa -w"
-echo "  kubectl top pods"
-echo "  kubectl describe hpa users-api-hpa"
+echo
+echo "Deployment complete."
+echo "  Frontend: http://<node-ip>:30080 (NodePort)"
+echo "  Watch autoscaling: kubectl get hpa -w"

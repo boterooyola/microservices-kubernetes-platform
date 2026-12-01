@@ -30,6 +30,11 @@ spec:
             configMapKeyRef:
               name: app-config
               key: todo-api-port
+        - name: JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: app-secrets
+              key: jwt-secret
         - name: REDIS_HOST
           valueFrom:
             configMapKeyRef:

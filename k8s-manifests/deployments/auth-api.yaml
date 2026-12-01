@@ -30,6 +30,8 @@ spec:
             secretKeyRef:
               name: app-secrets
               key: jwt-secret
+        - name: USERS_API_ADDRESS
+          value: "http://users-api:8083"
         - name: AUTH_API_PORT
           valueFrom:
             configMapKeyRef:
