@@ -24,6 +24,8 @@ spec:
         env:
         - name: PYTHONUNBUFFERED
           value: "1"
+        - name: REDIS_PORT
+          value: "6379"
         - name: REDIS_HOST
           valueFrom:
             configMapKeyRef:
@@ -41,7 +43,7 @@ spec:
               key: redis-channel
         resources:
           requests:
-            cpu: 100m
+            cpu: 50m
             memory: 256Mi
           limits:
             cpu: 500m

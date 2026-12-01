@@ -35,6 +35,8 @@ spec:
             configMapKeyRef:
               name: app-config
               key: server-port
+        - name: REDIS_PORT
+          value: "6379"
         - name: REDIS_HOST
           valueFrom:
             configMapKeyRef:
@@ -57,15 +59,16 @@ spec:
           limits:
             cpu: 800m
             memory: 1024Mi
-        livenessProbe:
-          httpGet:
-            path: /actuator/health
+        startupProbe:
+          tcpSocket:
             port: 8083
-          initialDelaySeconds: 30
+          periodSeconds: 5
+          failureThreshold: 36
+        livenessProbe:
+          tcpSocket:
+            port: 8083
           periodSeconds: 10
         readinessProbe:
-          httpGet:
-            path: /actuator/health
+          tcpSocket:
             port: 8083
-          initialDelaySeconds: 10
           periodSeconds: 5
